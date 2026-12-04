@@ -1,12 +1,13 @@
 import { checkBundle } from '../catalog/manifest.mjs';
-import { releaseOf } from '../catalog/releases.mjs';
-import { ensure, fields, stamp } from '../protocol/value.mjs';
+import { releaseAvailable, releaseOf } from '../catalog/releases.mjs';
+import { ensure, fields, named, stamp } from '../protocol/value.mjs';
 import { installCandidate, stableSlot, stationKeyUsable, stationOf, stationRole } from '../stations/slots.mjs';
 import { familyOf } from '../trust/scope.mjs';
+import { groupMemberOf, findGroupDeclaration } from './group-model.mjs';
 import { planLive, planOf, recordProgress, slotEntitlement } from './plan.mjs';
 
 export function stageBundle(state, actor, raw, ctx) {
-  fields(raw, ['kind', 'plan', 'station', 'files']);
+  fields(raw, ['kind', 'plan', 'station', 'files'], ['group']);
   const plan = planOf(state, raw.plan);
   const station = stationOf(state, raw.station);
   stationRole(state, actor, station, 'operator');
@@ -14,13 +15,27 @@ export function stageBundle(state, actor, raw, ctx) {
   stableSlot(state, station);
   slotEntitlement(state, plan, station, ctx.now);
   ensure(stationKeyUsable(state, station, ctx.now), 'station_key', '台架签名资格当前不可用');
-  const release = releaseOf(state, plan.release);
+  let declaration = null;
+  if (raw.group !== undefined) {
+    declaration = findGroupDeclaration(plan, named(raw.group, '成组代号'));
+    ensure(declaration, 'group_unknown', '工作单没有此成组代号');
+    ensure(groupMemberOf(declaration, station.id), 'group_member', '该台架不属于指定的成组');
+  } else {
+    ensure(!(plan.groups ?? []).some((group) => groupMemberOf(group, station.id)),
+      'group_material_required', '成组台架须用 group 指定本组并安装各自适用材料');
+  }
+  const designated = declaration ? groupMemberOf(declaration, station.id).release : plan.release;
+  const release = releaseOf(state, designated);
+  ensure(release.family === station.family && releaseAvailable(state, release),
+    'plan_release', '该台架的适用材料与台架族不符或当前不可用');
   ensure(release.version > station.floor, 'rollback_floor', '版本号必须高于台架已确认的安全下限');
   const material = checkBundle(release, raw.files);
-  const reservation = installCandidate(station, release, material, plan, ctx);
+  const reservation = installCandidate(station, release, material, plan, ctx, declaration?.id ?? null);
   recordProgress(plan, station, { status: 'staged', stage: ctx.request, staged: ctx.now,
-    stagedBy: actor, slot: reservation.slot, manifest: material.digest });
-  return { station: station.id, slot: reservation.slot, boot: station.boot, checked: material };
+    stagedBy: actor, slot: reservation.slot, manifest: material.digest,
+    ...(declaration ? { group: declaration.id, groupRelease: release.id } : {}) });
+  return { station: station.id, slot: reservation.slot, boot: station.boot, checked: material,
+    ...(declaration ? { group: declaration.id, release: release.id } : {}) };
 }
 
 export function activateTrial(state, actor, raw, ctx) {

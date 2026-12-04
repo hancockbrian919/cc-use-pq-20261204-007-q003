@@ -63,11 +63,11 @@ export function stableSlot(state, station) {
   return station.boot;
 }
 
-export function installCandidate(station, release, file, plan, ctx) {
+export function installCandidate(station, release, file, plan, ctx, group = null) {
   const slot = otherSlot(station.boot);
   station.slots[slot] = { release: release.id, version: release.version, manifest: release.digest,
     installedAt: ctx.now, confirmedAt: null, proof: file.digest };
-  station.reservation = { plan: plan.id, slot, stage: ctx.request, stagedAt: ctx.now };
+  station.reservation = { plan: plan.id, slot, stage: ctx.request, stagedAt: ctx.now, group };
   return station.reservation;
 }
 

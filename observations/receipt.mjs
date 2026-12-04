@@ -50,7 +50,8 @@ export function recordObservation(state, actor, raw, ctx) {
   const family = familyOf(state, station.family);
   const release = releaseOf(state, trial.release);
   const passed = observationMatches(entry, family, release);
-  const sample = { ...entry, passed, actor, key: signer.id, received: ctx.now, receipt: envelope };
+  const sample = { ...entry, passed, actor, key: signer.id, received: ctx.now, receipt: envelope,
+    request: ctx.request, seq: Number.isSafeInteger(ctx.seq) ? ctx.seq : null };
   trial.samples[entry.channel] = sample;
   return { station, trial, sample };
 }
@@ -68,6 +69,8 @@ export function confirmTrial(state, actor, raw, ctx) {
   const trial = station.trial;
   ensure(trial && trial.id === raw.trial && trial.nonce === digest(raw.nonce), 'confirmation_binding', '复核需指向当次启动');
   const plan = planOf(state, trial.plan);
+  ensure(!(plan.groups ?? []).some((group) => group.members.some((member) => member.station === station.id)),
+    'group_confirmation_required', '成组台架不能单独确认，请使用 confirm-group 共同确认');
   const entry = own(plan.progress, station.id);
   ensure(actor !== trial.actor && actor !== entry.stagedBy && actor !== plan.owner &&
     !Object.values(trial.samples).some((sample) => sample.actor === actor),

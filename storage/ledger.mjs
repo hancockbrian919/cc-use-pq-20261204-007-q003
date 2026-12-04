@@ -88,7 +88,7 @@ export class Ledger {
       }
       const previous = this.boundary() ?? origin();
       const seq = previous.seq + 1;
-      const updated = transition(state, { actor, request, at, material });
+      const updated = transition(state, { actor, request, at, material, seq });
       const data = { seq, prev: previous.hash, actor, request, at, material, answer: updated.answer };
       const hash = stamp(data);
       this.append({ ...data, hash });

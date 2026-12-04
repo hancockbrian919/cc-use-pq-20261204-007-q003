@@ -2,7 +2,7 @@ import { parseEnvelope } from '../protocol/signature.mjs';
 import { digest, ensure, fields, named, own, phrase, time } from '../protocol/value.mjs';
 import { availableSlot, stationOf, stationRole } from '../stations/slots.mjs';
 import { trustedEnvelope } from '../trust/keys.mjs';
-import { unwind } from './recovery.mjs';
+import { convergeStationWork } from '../campaign/groups.mjs';
 
 export function isolateStation(state, actor, raw, ctx) {
   fields(raw, ['kind', 'station', 'reason']);
@@ -10,12 +10,15 @@ export function isolateStation(state, actor, raw, ctx) {
   stationRole(state, actor, station, 'controller');
   ensure(!station.isolation, 'isolation_exists', '台架已暂停现场更新');
   const reason = phrase(raw.reason);
-  const cleanup = unwind(state, station, { ...ctx, actor }, { code: 'station-isolated', note: reason });
+  const results = convergeStationWork(state, station, { ...ctx, actor },
+    { code: 'station-isolated', note: reason });
+  const cleanup = results.find((row) => row.station === station.id) ?? results[0] ?? null;
   const isolation = { id: ctx.request, station: station.id, pool: station.pool, actor, at: ctx.now,
     reason, slot: station.boot, cleared: null };
   station.isolation = isolation.id;
   state.isolations[isolation.id] = isolation;
-  return { id: isolation.id, station: station.id, cleanup, boot: station.boot, floor: station.floor };
+  return { id: isolation.id, station: station.id, cleanup, boot: station.boot, floor: station.floor,
+    ...(cleanup?.group ? { group: { id: cleanup.group, state: cleanup.groupState, members: results } } : {}) };
 }
 
 function validateBinding(body, station, isolation, now) {

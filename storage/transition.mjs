@@ -1,5 +1,6 @@
 import { approvePlan, expandPlan, planOf, submitPlan } from '../campaign/plan.mjs';
 import { activateTrial, stageBundle } from '../campaign/staging.mjs';
+import { confirmGroup, convergeStationWork, startGroup } from '../campaign/groups.mjs';
 import { acceptRelease } from '../catalog/releases.mjs';
 import { cancelPlan, haltExpansion, quarantineKey, quarantineRelease, stopTrial, sweepPool } from '../maintenance/incidents.mjs';
 import { clearStation, isolateStation } from '../maintenance/isolation.mjs';
@@ -14,9 +15,13 @@ function observe(state, actor, raw, ctx) {
   const { station, trial, sample } = recordObservation(state, actor, raw, ctx);
   const result = { station: station.id, trial: trial.id, channel: sample.channel, passed: sample.passed };
   if (!sample.passed) {
-    const recovery = unwind(state, station, { ...ctx, actor }, { code: 'health-failed', note: sample.channel });
+    const cause = { code: 'health-failed', note: sample.channel };
+    const outcomes = convergeStationWork(state, station, { ...ctx, actor }, cause);
+    const recovery = outcomes.find((row) => row.station === station.id) ?? outcomes[0] ??
+      unwind(state, station, { ...ctx, actor }, cause);
+    const group = recovery?.group ? { id: recovery.group, state: recovery.groupState, members: outcomes } : null;
     const halted = haltExpansion(state, planOf(state, trial.plan), station.id, { ...ctx, actor });
-    return halted ? { ...result, recovery, halted } : { ...result, recovery };
+    return halted ? { ...result, recovery, group, halted } : { ...result, recovery, group };
   }
   return result;
 }
@@ -34,8 +39,10 @@ const handlers = {
   'cancel-plan': cancelPlan,
   'stage': stageBundle,
   'activate': activateTrial,
+  'start-group': startGroup,
   'observe': observe,
   'confirm': confirmTrial,
+  'confirm-group': confirmGroup,
   'stop-trial': stopTrial,
   'sweep': sweepPool,
   'recover-factory': recoverFactory,
@@ -61,7 +68,8 @@ export function transition(state, entry) {
   ensure(typeof material.kind === 'string', 'operation', '缺少操作类型');
   const handler = own(handlers, material.kind);
   ensure(handler, 'operation', '无此办理事项');
-  const answer = handler(state, actor, material, { now, request });
+  const ctx = { now, request, seq: Number.isSafeInteger(entry.seq) ? entry.seq : null };
+  const answer = handler(state, actor, material, ctx);
   state.now = now;
   return { state, answer };
 }

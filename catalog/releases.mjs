@@ -1,4 +1,5 @@
 import { parseManifest } from './manifest.mjs';
+import { parseCompatibility } from './compatibility.mjs';
 import { parseEnvelope } from '../protocol/signature.mjs';
 import { digest, ensure, fields, flag, indexed, list, named, option, phrase, time } from '../protocol/value.mjs';
 import { familyOf, permit, readThresholds } from '../trust/scope.mjs';
@@ -6,14 +7,18 @@ import { keyOf, trustedEnvelope } from '../trust/keys.mjs';
 
 const checks = ['isolation', 'format', 'startup'];
 
-function parseReport(raw) {
-  fields(raw, ['release', 'manifest', 'signedAt', 'baseline', 'measurements', 'checks', 'note']);
+function parseReport(raw, familyId) {
+  fields(raw, ['release', 'manifest', 'signedAt', 'baseline', 'measurements', 'checks', 'note'],
+    ['compatibility']);
   const checklist = list(raw.checks, 3, 3, (row) => {
     fields(row, ['check', 'passed']);
     return { check: option(row.check, checks), passed: flag(row.passed) };
   }, (row) => row.check);
+  const compatibility = raw.compatibility === undefined ? null :
+    parseCompatibility(raw.compatibility, familyId);
   return { release: named(raw.release), manifest: digest(raw.manifest), signedAt: time(raw.signedAt),
-    baseline: digest(raw.baseline), measurements: readThresholds(raw.measurements), checks: checklist, note: phrase(raw.note) };
+    baseline: digest(raw.baseline), measurements: readThresholds(raw.measurements), checks: checklist,
+    compatibility, note: phrase(raw.note) };
 }
 
 export function releaseOf(state, id) {
@@ -27,7 +32,7 @@ export function acceptRelease(state, actor, raw, ctx) {
   const inspection = parseEnvelope(raw.inspection);
   const manifest = parseManifest(artifact.body);
   const family = familyOf(state, manifest.family);
-  const report = parseReport(inspection.body);
+  const report = parseReport(inspection.body, manifest.family);
   ensure(manifest.id === ctx.request, 'release_identity', '登记请求号应与清单版本代号一致');
   const supplier = trustedEnvelope(state, artifact, 'supplier', family.id, manifest.signedAt, ctx.now);
   const verifier = trustedEnvelope(state, inspection, 'inspector', family.id, report.signedAt, ctx.now);

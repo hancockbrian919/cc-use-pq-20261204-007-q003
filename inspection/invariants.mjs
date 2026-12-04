@@ -55,13 +55,16 @@ function stationIssues(state, station, expectedFloor, issue) {
 }
 
 function planIssues(state, plan, issue) {
-  const { pool, release, manifest, cohort, pilots, minimum, concurrent, starts, ends } = plan;
-  if (stamp({ pool, release, manifest, cohort, pilots, minimum, concurrent, starts, ends }) !== plan.fingerprint) {
+  const { pool, release, manifest, cohort, pilots, minimum, concurrent, starts, ends, groups } = plan;
+  if (stamp({ pool, release, manifest, cohort, pilots, minimum, concurrent, starts, ends, groups: groups ?? [] }) !== plan.fingerprint) {
     issue('plan_fingerprint');
   }
   const entry = own(state.releases, plan.release);
   if (!entry || entry.digest !== manifest) issue('plan_manifest');
   if (!plan.freeze && !releaseAvailable(state, entry)) issue('plan_freeze');
+  const groupMemberOfStation = (id) => (plan.groups ?? [])
+    .flatMap((group) => group.members)
+    .find((member) => member.station === id) ?? null;
   for (const [id, work] of Object.entries(plan.progress)) {
     const station = own(state.stations, id);
     if (!station || !cohort.includes(id) || station.pool !== plan.pool) {
@@ -69,8 +72,48 @@ function planIssues(state, plan, issue) {
       continue;
     }
     if (['staged', 'trial'].includes(work.status) && station.reservation?.plan !== plan.id) issue('plan_reservation');
-    if (work.status === 'confirmed' && (station.floor < entry?.version || stamp(work.samples) !== work.proof)) {
+    const designated = groupMemberOfStation(id);
+    const expectedRelease = designated ? own(state.releases, designated.release) : entry;
+    if (work.status === 'confirmed' && (station.floor < expectedRelease?.version || stamp(work.samples) !== work.proof)) {
       issue('plan_confirmation');
+    }
+  }
+  for (const group of plan.groups ?? []) {
+    const run = plan.groupRuns?.[group.id];
+    if (!run) {
+      issue('group_run');
+      continue;
+    }
+    const memberStations = group.members.map((member) => own(state.stations, member.station));
+    if (memberStations.some((station) => !station || station.pool !== plan.pool)) issue('group_membership');
+    for (const member of group.members) {
+      const memberRelease = own(state.releases, member.release);
+      if (!memberRelease || memberRelease.family !== entry?.family) issue('group_release');
+      const work = own(plan.progress, member.station);
+      const station = own(state.stations, member.station);
+      if (run.state === 'running') {
+        if (!station?.trial || station.trial.group !== group.id ||
+          station.trial.groupTrial !== run.trial?.id || work?.status !== 'trial') {
+          issue('group_trial');
+        }
+      }
+      if (run.state === 'confirmed') {
+        if (station?.trial || station?.reservation || work?.status !== 'confirmed' ||
+          work?.group !== group.id || work?.groupTrial !== run.trial?.id ||
+          station.floor < memberRelease?.version) {
+          issue('group_confirmation');
+        }
+      }
+      if (run.state === 'converged' || run.state === 'blocked') {
+        if (!['rolled-back', 'cancelled', 'blocked'].includes(work?.status)) issue('group_resolution');
+        if (run.state === 'blocked' && (work?.status !== 'blocked' || run.outcome?.needsField !== true)) {
+          issue('group_blocked');
+        }
+      }
+    }
+    if (run.trial) {
+      const trialIds = group.members.map((member) => own(plan.progress, member.station)?.groupTrial);
+      if (new Set(trialIds).size !== 1 || trialIds[0] !== run.trial.id) issue('group_same_trial');
     }
   }
 }

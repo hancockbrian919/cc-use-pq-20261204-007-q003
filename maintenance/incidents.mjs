@@ -1,15 +1,19 @@
 import { freezePlan, planOf, planLive } from '../campaign/plan.mjs';
+import { convergeStationWork } from '../campaign/groups.mjs';
 import { releaseAvailable, releaseOf, suspendRelease } from '../catalog/releases.mjs';
 import { ensure, fields, own, page, phrase } from '../protocol/value.mjs';
 import { stationKeyUsable, availableSlot, stationOf, stationRole } from '../stations/slots.mjs';
 import { withdrawKey } from '../trust/keys.mjs';
 import { permit, poolOf } from '../trust/scope.mjs';
-import { protectActiveSlot, unwind } from './recovery.mjs';
+import { protectActiveSlot } from './recovery.mjs';
 
 function impact(state, actor, ctx, cause, affected = new Set(), stationKey = null) {
   const work = [];
   for (const plan of Object.values(state.plans)) {
-    if (affected.has(plan.release) && freezePlan(plan, actor, ctx.now, cause.code, cause.note)) work.push(plan.id);
+    const scoped = [plan.release, ...(plan.groups ?? []).flatMap((group) => group.members.map((m) => m.release))];
+    if (scoped.some((id) => affected.has(id)) && freezePlan(plan, actor, ctx.now, cause.code, cause.note)) {
+      work.push(plan.id);
+    }
   }
   const outcomes = [];
   for (const station of Object.values(state.stations)) {
@@ -19,7 +23,8 @@ function impact(state, actor, ctx, cause, affected = new Set(), stationKey = nul
     const changes = [];
     if (candidate && (affected.has(candidate.release) || station.key === stationKey || cannotUseBase ||
       (active && !station.trial && affected.has(active.release)))) {
-      changes.push(unwind(state, station, { ...ctx, actor }, cause));
+      // 成组台架会在此把整组两台一起收敛；返回结果包含组内每台的收尾结论。
+      changes.push(...convergeStationWork(state, station, { ...ctx, actor }, cause));
     }
     if (!station.trial && station.boot && active?.release && !releaseAvailable(state, releaseOf(state, active.release))) {
       const result = protectActiveSlot(state, station, { ...ctx, actor }, cause);
@@ -51,7 +56,9 @@ export function haltExpansion(state, plan, failedStation, ctx) {
   freezePlan(plan, ctx.actor, ctx.now, cause.code, cause.note);
   const outcomes = [];
   for (const station of Object.values(state.stations)) {
-    if (station.reservation?.plan === plan.id) outcomes.push(unwind(state, station, ctx, cause));
+    if (station.reservation?.plan === plan.id) {
+      outcomes.push(...convergeStationWork(state, station, ctx, cause));
+    }
   }
   return { id: plan.id, outcomes };
 }
@@ -66,7 +73,9 @@ export function cancelPlan(state, actor, raw, ctx) {
   freezePlan(plan, actor, ctx.now, cause.code, reason);
   const outcomes = [];
   for (const station of Object.values(state.stations)) {
-    if (station.reservation?.plan === plan.id) outcomes.push(unwind(state, station, { ...ctx, actor }, cause));
+    if (station.reservation?.plan === plan.id) {
+      outcomes.push(...convergeStationWork(state, station, { ...ctx, actor }, cause));
+    }
   }
   return { id: plan.id, outcomes };
 }
@@ -76,7 +85,10 @@ export function stopTrial(state, actor, raw, ctx) {
   const station = stationOf(state, raw.station);
   stationRole(state, actor, station, 'operator');
   ensure(station.trial?.id === raw.trial && station.trial, 'trial_binding', '尚无指定试启可停止');
-  return unwind(state, station, { ...ctx, actor }, { code: 'operator-stop', note: phrase(raw.reason) });
+  const cause = { code: 'operator-stop', note: phrase(raw.reason) };
+  const outcomes = convergeStationWork(state, station, { ...ctx, actor }, cause);
+  const ownResult = outcomes.find((row) => row.station === station.id) ?? outcomes[0] ?? null;
+  return ownResult && outcomes.length > 1 ? { ...ownResult, group: { id: ownResult.group, state: ownResult.groupState, members: outcomes } } : ownResult;
 }
 
 function scheduledCause(state, station, now) {
@@ -96,7 +108,7 @@ export function sweepPool(state, actor, raw, ctx) {
   const candidates = Object.values(state.stations).filter((row) => row.pool === pool.id)
     .map((row) => ({ id: row.id, cause: scheduledCause(state, row, ctx.now) })).filter((row) => row.cause);
   const selection = page(candidates, raw, 40);
-  const outcomes = selection.items.map(({ id, cause }) =>
-    unwind(state, own(state.stations, id), { ...ctx, actor }, { code: cause, note }));
+  const outcomes = selection.items.flatMap(({ id, cause }) =>
+    convergeStationWork(state, own(state.stations, id), { ...ctx, actor }, { code: cause, note }));
   return { pool: pool.id, outcomes, next: selection.next, total: selection.total };
 }

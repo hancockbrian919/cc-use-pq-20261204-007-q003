@@ -1,7 +1,9 @@
 import { releaseAvailable, releaseOf } from '../catalog/releases.mjs';
+import { assertGroupCombination } from '../catalog/compatibility.mjs';
 import { digest, ensure, fields, indexed, int, names, own, phrase, stamp, time } from '../protocol/value.mjs';
 import { stationOf } from '../stations/slots.mjs';
 import { permit, poolOf } from '../trust/scope.mjs';
+import { groupTally, parseGroupDeclarations } from './group-model.mjs';
 
 const maxWindow = 24 * 3600000;
 
@@ -24,18 +26,40 @@ function proposal(state, raw, now) {
     'plan_window', '工作单窗口无效');
   const minimum = int(raw.minimum, 1, pilots.length);
   const concurrent = int(raw.concurrent, 1, Math.min(pool.trialLimit, cohort.length));
-  return { pool: pool.id, release: release.id, manifest: release.digest, cohort, pilots, minimum, concurrent, starts, ends };
+  const groups = parseGroupDeclarations(raw.groups);
+  const groupedStations = [];
+  for (const group of groups) {
+    ensure(concurrent >= group.members.length, 'group_concurrency', '成组试验需要为组内每台保留并发位置');
+    for (const member of group.members) {
+      const station = stationOf(state, member.station);
+      ensure(station.pool === pool.id && cohort.includes(member.station),
+        'plan_cohort', '成组台架须属于本工作单同一班组');
+      ensure(pilots.includes(member.station), 'group_pilot', '成组启用和确认的台架必须列入试点');
+      const memberRelease = releaseOf(state, member.release);
+      ensure(memberRelease.family === pool.family && releaseAvailable(state, memberRelease),
+        'plan_release', '组内各自适用材料不适用于此班组或已不可用');
+      groupedStations.push(member.station);
+    }
+  }
+  ensure(new Set(groupedStations).size === groupedStations.length,
+    'group_member', '同一台架不能在同一工作单加入多个组');
+  return { pool: pool.id, release: release.id, manifest: release.digest, cohort, pilots, minimum, concurrent,
+    starts, ends, groups };
 }
 
 export function submitPlan(state, actor, raw, ctx) {
-  fields(raw, ['kind', 'pool', 'release', 'stations', 'pilots', 'minimum', 'concurrent', 'starts', 'ends', 'note']);
+  fields(raw, ['kind', 'pool', 'release', 'stations', 'pilots', 'minimum', 'concurrent', 'starts', 'ends', 'note'],
+    ['groups']);
   permit(state, actor, 'maintainer', raw.pool);
   const target = proposal(state, raw, ctx.now);
   const fingerprint = stamp(target);
+  const groupRuns = Object.fromEntries(target.groups.map((group) => [group.id,
+    { state: 'declared', trial: null, outcome: null }]));
   const plan = { id: ctx.request, ...target, fingerprint, owner: actor, created: ctx.now,
-    note: phrase(raw.note), approval: null, expansion: null, freeze: null, progress: {} };
+    note: phrase(raw.note), approval: null, expansion: null, freeze: null, progress: {}, groupRuns };
   state.plans[plan.id] = plan;
-  return { id: plan.id, fingerprint, pilots: plan.pilots, starts: plan.starts, ends: plan.ends };
+  return { id: plan.id, fingerprint, pilots: plan.pilots, starts: plan.starts, ends: plan.ends,
+    groups: groupTally(plan).groups };
 }
 
 export function approvePlan(state, actor, raw, ctx) {
@@ -46,8 +70,16 @@ export function approvePlan(state, actor, raw, ctx) {
   ensure(ctx.now < plan.ends && releaseAvailable(state, releaseOf(state, plan.release)),
     'plan_release', '原计划窗口或版本已不可用');
   ensure(digest(raw.fingerprint) === plan.fingerprint, 'plan_fingerprint', '批准范围与工作单不符');
+  for (const group of plan.groups ?? []) {
+    for (const member of group.members) {
+      ensure(releaseAvailable(state, releaseOf(state, member.release)), 'plan_release',
+        '组内材料当前不可用，不能核准该组合');
+    }
+    // 批准的是指纹锁定的完整组范围；双方材料必须落在各自独立检验的相容范围内。
+    assertGroupCombination(state, group);
+  }
   plan.approval = { actor, at: ctx.now, note: phrase(raw.note) };
-  return { id: plan.id, state: 'approved', fingerprint: plan.fingerprint };
+  return { id: plan.id, state: 'approved', fingerprint: plan.fingerprint, groups: groupTally(plan).groups };
 }
 
 export function planLive(state, plan, now) {
@@ -76,8 +108,13 @@ export function expandPlan(state, actor, raw, ctx) {
   ensure(totals.passed >= plan.minimum && !totals.failed &&
     !plan.pilots.some((id) => ['staged', 'trial'].includes(own(plan.progress, id)?.status)),
   'expansion_evidence', '试点未达到门槛、存在失败或有未结试点');
-  plan.expansion = { actor, at: ctx.now, pilots: totals, note: phrase(raw.note) };
-  return { id: plan.id, state: 'expanded', totals };
+  if ((plan.groups ?? []).length) {
+    const tally = groupTally(plan);
+    ensure(tally.total === tally.confirmed, 'group_unresolved',
+      '成组兼容试验尚未以组为单位共同确认，不能扩面');
+  }
+  plan.expansion = { actor, at: ctx.now, pilots: totals, groups: groupTally(plan), note: phrase(raw.note) };
+  return { id: plan.id, state: 'expanded', totals, groups: groupTally(plan) };
 }
 
 export function slotEntitlement(state, plan, station, now) {

@@ -17,13 +17,25 @@ function checkVersion(state, actor, slot, station) {
   const plan = planOf(state, slot.confirmation.plan);
   const release = releaseOf(state, slot.release);
   const detail = own(plan.progress, station.id);
-  ensure(plan.approval && plan.release === release.id && plan.manifest === slot.manifest &&
-    slot.version === release.version && detail?.confirmed === slot.confirmedAt &&
-    detail?.trial === slot.confirmation.trial && detail?.proof === slot.confirmation.proof,
-  'slot_custody', '槽位与原批准、启用和复核记录不匹配');
+  const groupId = slot.confirmation.group ?? null;
+  if (groupId) {
+    const declaration = plan.groups?.find((group) => group.id === groupId);
+    const member = declaration?.members.find((row) => row.station === station.id);
+    ensure(plan.approval && member && member.release === release.id &&
+      slot.manifest === release.digest && slot.version === release.version &&
+      detail?.confirmed === slot.confirmedAt && detail?.trial === slot.confirmation.trial &&
+      detail?.proof === slot.confirmation.proof && detail?.group === groupId,
+    'slot_custody', '组内槽位与原成组批准、共同确认记录不匹配');
+  } else {
+    ensure(plan.approval && plan.release === release.id && plan.manifest === slot.manifest &&
+      slot.version === release.version && detail?.confirmed === slot.confirmedAt &&
+      detail?.trial === slot.confirmation.trial && detail?.proof === slot.confirmation.proof,
+    'slot_custody', '槽位与原批准、启用和复核记录不匹配');
+  }
   const proof = proofView(state, actor, { station: station.id, plan: plan.id });
   return { basis: 'reviewed-trial', release: release.id, plan: plan.id, approvedBy: plan.approval.actor,
-    confirmedBy: detail.confirmedBy, confirmed: detail.confirmed, proof, usableRelease: releaseAvailable(state, release) };
+    confirmedBy: detail.confirmedBy, confirmed: detail.confirmed, proof, usableRelease: releaseAvailable(state, release),
+    ...(groupId ? { group: groupId } : {}) };
 }
 
 export function slotCustody(state, actor, raw) {
@@ -42,10 +54,14 @@ export function slotCustody(state, actor, raw) {
 export function floorHistory(state) {
   const high = new Map();
   for (const plan of Object.values(state.plans)) {
-    const release = own(state.releases, plan.release);
-    if (!release) continue;
     for (const [id, record] of Object.entries(plan.progress)) {
-      if (record.status === 'confirmed') high.set(id, Math.max(high.get(id) ?? 0, release.version));
+      if (record.status !== 'confirmed') continue;
+      const member = (plan.groups ?? [])
+        .flatMap((group) => group.members)
+        .find((row) => row.station === id);
+      const release = member ? own(state.releases, member.release) : own(state.releases, plan.release);
+      if (!release) continue;
+      high.set(id, Math.max(high.get(id) ?? 0, release.version));
     }
   }
   return high;

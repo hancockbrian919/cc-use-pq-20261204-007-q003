@@ -20,8 +20,12 @@ function checkSample(channel, sample, key, work, stage, station, family, release
   authenticate(sample.receipt, key.publicKey, 'station');
   ensure(stamp(raw.evidence) === stamp(sample.evidence) && observationMatches(sample, family, release) === sample.passed,
     'trial_archive_decision', '原回证结果与记录的判定不一致');
-  return { channel, confirmed: sample.passed, at: sample.observed };
+  return { channel, confirmed: sample.passed, at: sample.observed,
+    source: { request: sample.request ?? null, seq: sample.seq ?? null, actor: sample.actor,
+      key: sample.key, fingerprint: key.fingerprint, observed: sample.observed, received: sample.received } };
 }
+
+export { checkSample };
 
 export function proofView(state, actor, raw) {
   fields(raw, ['plan', 'station']);
@@ -31,7 +35,10 @@ export function proofView(state, actor, raw) {
   const work = own(plan.progress, station.id);
   ensure(work && work.trial && work.proof && !['staged', 'trial'].includes(work.status),
     'trial_unfinished', '此工作单台架尚无已结的试启凭据');
-  const release = releaseOf(state, plan.release);
+  const groupMember = (plan.groups ?? [])
+    .flatMap((group) => group.members)
+    .find((member) => member.station === station.id);
+  const release = releaseOf(state, groupMember?.release ?? plan.release);
   const key = keyOf(state, work.observationKey);
   const family = familyOf(state, station.family);
   const evidence = Object.entries(work.samples).sort(([left], [right]) => left.localeCompare(right, 'en'));
@@ -43,5 +50,6 @@ export function proofView(state, actor, raw) {
       'trial_archive_decision', '归档确认缺少充分证据');
   }
   return { plan: plan.id, station: station.id, trial: work.trial, status: work.status, version: release.version,
-    proof: work.proof, observed: checked, signer: key.id, withdrawal: key.withdrawal, verified: true };
+    release: release.id, group: work.group ?? null, proof: work.proof, observed: checked,
+    signer: key.id, withdrawal: key.withdrawal, verified: true };
 }

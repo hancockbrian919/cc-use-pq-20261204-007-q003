@@ -64,6 +64,42 @@ export function plan(release, options = {}) {
     note: '分批启用合成配置', ...options };
 }
 
+// 独立检验证中的相容范围：本版本可与对端 [min,max] 版本区间互通。
+export function compatibility(min, max, peerFamily = 'link-bench') {
+  return { peerFamily, range: { min, max } };
+}
+
+// 成对模拟端的成组工作单：两台台架、各自适用的登记材料。
+// pair 元素可以是材料版本代号（默认依次对应 bench-a/bench-b），
+// 也可以是 { station, release } 显式指定台架与材料。
+export function groupPlan(groupId, pair, options = {}) {
+  const defaultStations = ['bench-a', 'bench-b'];
+  const members = pair.map((row, index) => {
+    if (typeof row === 'string') return { station: defaultStations[index], release: row };
+    return { station: row.station ?? defaultStations[index], release: row.release ?? row.id };
+  });
+  return plan(members[0].release, {
+    stations: ['bench-a', 'bench-b', 'bench-c'],
+    pilots: members.map((member) => member.station),
+    minimum: members.length, concurrent: members.length,
+    note: '成对模拟端相容试验',
+    groups: [{ id: groupId, members }],
+    ...options,
+  });
+}
+
+export function stageGroup(planId, groupId, station, files, request) {
+  return { kind: 'stage', plan: planId, station, group: groupId, files };
+}
+
+export function startGroupMaterial(planId, groupId, stages, note = '双方预装齐备，申请成组开始') {
+  return { kind: 'start-group', plan: planId, group: groupId, stages, note };
+}
+
+export function confirmGroupMaterial(planId, groupId, trial, nonce, note = '双方回证齐备，共同确认') {
+  return { kind: 'confirm-group', plan: planId, group: groupId, trial, nonce, note };
+}
+
 export function observation(key, trial, release, channel, seconds, evidenceBody) {
   const body = { trial: trial.trial, station: trial.station, release, nonce: trial.nonce, channel,
     observed: at(seconds), evidence: evidenceBody };
